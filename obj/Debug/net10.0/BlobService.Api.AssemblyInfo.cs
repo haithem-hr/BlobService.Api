@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("BlobService.Api")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+0c48373b81ffd93576980762d05aabc53bc7c7f2")]
 [assembly: System.Reflection.AssemblyProductAttribute("BlobService.Api")]
 [assembly: System.Reflection.AssemblyTitleAttribute("BlobService.Api")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
