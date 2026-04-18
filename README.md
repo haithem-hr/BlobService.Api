@@ -1,10 +1,12 @@
 # Simple Drive
 
-A small HTTP service that stores and retrieves blobs by ID, against one of three
-pluggable backends: local disk, SQLite, or any S3-compatible object store.
+A small web service that saves and returns files by ID. It can store files in
+one of three places: on the computer's disk, inside a SQLite database, or on an
+S3-style server (MinIO here).
 
-Built with **ASP.NET Core (.NET 10)** and **SQLite**. The S3 backend speaks raw
-HTTP + AWS Signature V4 — no AWS SDK (per spec).
+Built with **ASP.NET Core (.NET 10)** and **SQLite**. The S3 backend talks to
+the server directly over HTTP and signs its own requests, since the spec does
+not allow using the AWS SDK.
 
 ---
 
@@ -19,12 +21,12 @@ That's it. Then open:
 | URL | What |
 |---|---|
 | http://localhost:8080 | Web UI |
-| http://localhost:8080/health | Liveness check |
+| http://localhost:8080/health | Health check |
 | http://localhost:9001 | MinIO console (`minioadmin` / `minioadmin`) |
 
 **Default API token:** `dev-secret-change-me`
 
-Override it:
+To use a different token:
 
 ```bash
 AUTH_TOKEN=my-real-secret docker compose up --build
@@ -32,24 +34,24 @@ AUTH_TOKEN=my-real-secret docker compose up --build
 
 ---
 
-## Switching backends
+## Choosing where files are stored
 
 ```bash
 BACKEND=local    docker compose up --build   # files on disk (default)
-BACKEND=database docker compose up --build   # bytes in SQLite
-BACKEND=s3       docker compose up --build   # objects in MinIO
+BACKEND=database docker compose up --build   # files inside SQLite
+BACKEND=s3       docker compose up --build   # files on MinIO
 ```
 
-Metadata (id, size, createdAt, backend) always lives in SQLite, regardless of
-which backend stores the payload.
+The file info (id, size, created date, backend) is always saved in SQLite. Only
+the file bytes move between backends.
 
 ---
 
 ## API
 
-All API endpoints require `Authorization: Bearer <token>`.
+Every API call needs `Authorization: Bearer <token>`.
 
-`/health` and the UI are public.
+`/health` and the web UI do not need a token.
 
 ### Upload — `POST /v1/blobs`
 
@@ -62,14 +64,14 @@ curl -X POST http://localhost:8080/v1/blobs \
 
 Body fields:
 
-- `id` — any non-empty string; slashes allowed (e.g. `user/42/photo.jpg`)
-- `data` — payload, **base64-encoded**
+- `id` — any non-empty string; slashes are allowed (e.g. `user/42/photo.jpg`)
+- `data` — the file bytes, **base64-encoded**
 
-Returns:
+Responses:
 
 - `201 Created` with `{ id, data, size, created_at }`
-- `409 Conflict` if the ID already exists
-- `400 Bad Request` on missing / invalid input
+- `409 Conflict` if the ID is already used
+- `400 Bad Request` if the input is missing or wrong
 
 ### Retrieve — `GET /v1/blobs/{id}`
 
@@ -78,37 +80,37 @@ curl http://localhost:8080/v1/blobs/hello \
   -H "Authorization: Bearer dev-secret-change-me"
 ```
 
-Returns `{ id, data, size, created_at }` or `404`.
+Returns `{ id, data, size, created_at }` or `404` if the ID is unknown.
 
 ---
 
 ## Tests
 
-Tests run on the host, not inside Docker:
+Run tests on your computer (not inside Docker):
 
 ```bash
 dotnet test
 ```
 
-One test file per backend. The S3 tests use a fake HTTP handler to verify the
-SigV4 signature shape without hitting a real S3.
+There is one test file for each backend. The S3 tests use a fake HTTP client so
+they do not need a real S3 server to run.
 
 ---
 
 ## Project layout
 
 ```
-Program.cs                 composition root — config + DI wiring
+Program.cs                 startup — reads config, wires everything up
 Controllers/               BlobsController: POST and GET
-Middleware/                AuthMiddleware: Bearer-token gate
+Middleware/                AuthMiddleware: checks the Bearer token
 Services/
-  IBlobStorageService      the one abstraction
-  LocalStorageService      files on disk, SHA-256 filenames
-  DatabaseStorageService   bytes in SQLite BlobPayloads table
-  S3StorageService         raw HTTP + AWS SigV4
-Data/AppDbContext          EF Core: Blobs (metadata) + BlobPayloads
-Models/                    entities + request/response DTOs
-wwwroot/index.html         vanilla-JS single-page UI
+  IBlobStorageService      the shared interface
+  LocalStorageService      files on disk
+  DatabaseStorageService   files stored in SQLite
+  S3StorageService         files sent to MinIO over HTTP
+Data/AppDbContext          database setup for file info
+Models/                    data shapes: database rows and JSON bodies
+wwwroot/index.html         simple web page to upload and fetch
 ```
 
 ---
@@ -116,81 +118,53 @@ wwwroot/index.html         vanilla-JS single-page UI
 ## Design notes
 
 **One interface, three backends.**
-`IBlobStorageService` is five lines. The controller, UI, and tests are unaware
-of which backend is active. Adding a new one is a single class + one `case`
-in `Program.cs`.
+Every backend uses the same small interface. The controller, the web page, and
+the tests do not know or care which backend is running. To add a new one, I
+would write one more class and add one `case` in `Program.cs`.
 
-**Metadata / payload split.**
-The `Blobs` table always tracks metadata. Payloads go wherever the active
-backend puts them. Even the `database` backend uses a separate `BlobPayloads`
-table — required by spec, and also clean separation (metadata is queried; bytes
-are not).
+**File info and file bytes are kept separate.**
+The `Blobs` table always stores file info (id, size, date). The bytes go to
+whichever backend is active. Even the database backend uses a second table
+for bytes, so the two concerns stay apart.
 
-**Fixed-time token compare.**
-`CryptographicOperations.FixedTimeEquals` defeats timing attacks on the Bearer
-token.
+**Safe token check.**
+The token compare takes the same amount of time whether the token is right or
+wrong, so an attacker cannot guess it letter by letter by measuring response
+speed.
 
 **Safe filenames on disk.**
-IDs can contain `/`, `..`, or anything else. The local backend hashes the ID
-with SHA-256 to produce a collision-resistant filename, then shards by the
-first two hex chars so no folder explodes.
+An ID could contain `/`, `..`, or other unsafe characters. The local backend
+turns the ID into a fixed hash and uses that as the filename. This avoids
+directory tricks and keeps one folder from getting too many files.
 
-**AWS SigV4 from scratch.**
-The S3 backend builds the canonical request, string-to-sign, and HMAC-derived
-signing key by hand. Only the outgoing HTTP request is AWS-aware.
+**S3 signing written by hand.**
+The S3 backend builds and signs each request by itself, because the spec does
+not allow the AWS SDK.
 
-**Invariant culture everywhere.**
-Dates and numbers are formatted with `CultureInfo.InvariantCulture`. A
-non-Gregorian system locale would otherwise corrupt both response timestamps
-and SigV4 date stamps.
+**Culture-safe dates and numbers.**
+Dates and numbers are always formatted in a fixed English / Gregorian style.
+Without this, a non-Gregorian system calendar would produce wrong timestamps
+and break the S3 signature.
 
 ---
 
 ## Future considerations
 
-Given more than the 3-hour budget, I'd look at:
+**Copy files between backends as a backup.**
+Save each file in more than one backend at once (for example, on disk *and*
+on S3). If one backend is lost, the file is still safe in the other.
 
-**Deletion and overwrite semantics.**
-A `DELETE /v1/blobs/{id}` endpoint. Currently POST rejects duplicate IDs with
-409 — a PUT-on-id would round out the CRUD surface.
+The tradeoff is **availability**: a save only finishes when every backend
+accepts it, so if one backend is slow or down, the whole API is slow or down
+with it.
 
-**Streaming uploads and downloads.**
-The controller currently materializes the entire payload as a `byte[]`. Large
-files would OOM the container. Streaming from request body straight to the
-backend (and back) removes that ceiling.
+Some ways to soften that:
 
-**Content-type persistence.**
-Metadata tracks `size` and `createdAt` only. Storing and returning a declared
-content type would make the UI more useful.
+- **Save to one backend now, copy in the background.** The API stays fast, but
+  the backup is not instant — the other backend catches up later.
+- **One main backend, the others follow.** Pick one as the source of truth.
+  Simple, but reads from the others may be a little out of date.
+- **Require most backends to agree.** Save succeeds when, say, 2 of 3 backends
+  accept. More fault-tolerant, but also more work to build.
 
-**Real migrations.**
-`EnsureCreated()` is fine for a demo. Production would use
-`dotnet ef migrations` so schema changes are versioned and reversible.
-
-**Per-user auth.**
-A single shared Bearer token is an interview shortcut. JWTs + a real identity
-provider would scope access per principal.
-
-**Observability.**
-Request logs, metrics (latency, payload sizes, error rates), and tracing —
-necessary before running this anywhere real.
-
-**Cross-backend replication as mutual backup.**
-Write each blob to more than one backend (e.g. local disk *and* S3), so losing
-either one doesn't lose data.
-
-A clear durability win, but the tradeoff is **availability**: a write only
-succeeds if every backend accepts it, so any slow or unreachable backend
-stalls the whole API. Synchronous replication turns the weakest link into the
-SLA.
-
-Mitigations each bring their own cost:
-
-- **Async fan-out with a durable outbox** — accept the write, replicate in the
-  background. Good availability, eventual consistency.
-- **Primary + background reconciliation** — one authoritative backend, others
-  catch up later. Simple, but reads may diverge.
-- **Quorum policy** — succeed after N-of-M backends accept. Tunable, more
-  complex.
-
-Worth the design work, deliberately out of scope for a 3-hour build.
+Worth designing properly, but out of scope for a 3-hour build.
