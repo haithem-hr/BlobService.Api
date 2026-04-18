@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Simple Drive</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      max-width: 720px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5;
+    }
+    h1 { margin-bottom: 0.25rem; }
+    .muted { color: #888; font-size: 0.9rem; }
+    fieldset { border: 1px solid #ccc; border-radius: 6px; margin: 1.5rem 0; padding: 1rem; }
+    legend { padding: 0 0.5rem; font-weight: 600; }
+    label { display: block; margin-top: 0.75rem; font-size: 0.9rem; }
+    input[type="text"], input[type="password"], textarea {
+      width: 100%; padding: 0.5rem; border: 1px solid #aaa; border-radius: 4px;
+      font: inherit; box-sizing: border-box;
+    }
+    textarea { min-height: 80px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    button {
+      margin-top: 1rem; padding: 0.5rem 1rem; border: 0; border-radius: 4px;
+      background: #2563eb; color: white; font: inherit; cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    pre {
+      background: #f3f4f6; color: #111; padding: 0.75rem; border-radius: 4px;
+      overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+    }
+    @media (prefers-color-scheme: dark) {
+      pre { background: #1f2937; color: #f3f4f6; }
+      input, textarea { background: #111827; color: #f3f4f6; border-color: #374151; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Simple Drive</h1>
+  <p class="muted">Upload and retrieve blobs. The token below is sent as <code>Authorization: Bearer …</code>.</p>
+
+  <label for="token">Bearer token</label>
+  <input type="password" id="token" placeholder="dev-secret-change-me" />
+
+  <fieldset>
+    <legend>Upload</legend>
+    <label for="uploadId">ID</label>
+    <input type="text" id="uploadId" placeholder="my/blob/id" />
+
+    <label for="uploadFile">File (optional)</label>
+    <input type="file" id="uploadFile" />
+
+    <label for="uploadText">…or raw text</label>
+    <textarea id="uploadText" placeholder="Hello Simple Storage World!"></textarea>
+
+    <button id="uploadBtn">Upload</button>
+    <pre id="uploadOut"></pre>
+  </fieldset>
+
+  <fieldset>
+    <legend>Retrieve</legend>
+    <label for="getId">ID</label>
+    <input type="text" id="getId" placeholder="my/blob/id" />
+    <button id="getBtn">Fetch</button>
+    <pre id="getOut"></pre>
+  </fieldset>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    function authHeaders() {
+      const token = $("token").value.trim();
+      const h = { "Content-Type": "application/json" };
+      if (token) h["Authorization"] = "Bearer " + token;
+      return h;
+    }
+
+    function readFileAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = reader.result;
+          // result is "data:<mime>;base64,<payload>" — strip the prefix.
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function textToBase64(text) {
+      const bytes = new TextEncoder().encode(text);
+      let binary = "";
+      for (const b of bytes) binary += String.fromCharCode(b);
+      return btoa(binary);
+    }
+
+    $("uploadBtn").addEventListener("click", async () => {
+      const out = $("uploadOut");
+      out.textContent = "…";
+      try {
+        const id = $("uploadId").value.trim();
+        if (!id) throw new Error("id is required");
+        const file = $("uploadFile").files[0];
+        const text = $("uploadText").value;
+        const data = file ? await readFileAsBase64(file) : textToBase64(text);
+        const res = await fetch("/v1/blobs", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ id, data }),
+        });
+        const body = await res.text();
+        out.textContent = res.status + " " + res.statusText + "\n" + body;
+      } catch (e) {
+        out.textContent = "error: " + e.message;
+      }
+    });
+
+    $("getBtn").addEventListener("click", async () => {
+      const out = $("getOut");
+      out.textContent = "…";
+      try {
+        const id = $("getId").value.trim();
+        if (!id) throw new Error("id is required");
+        const res = await fetch("/v1/blobs/" + id.split("/").map(encodeURIComponent).join("/"), {
+          headers: authHeaders(),
+        });
+        const body = await res.text();
+        out.textContent = res.status + " " + res.statusText + "\n" + body;
+      } catch (e) {
+        out.textContent = "error: " + e.message;
+      }
+    });
+  </script>
+</body>
+</html>

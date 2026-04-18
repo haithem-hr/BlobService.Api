@@ -1,0 +1,60 @@
+services:
+  api:
+    build: .
+    container_name: blobservice-api
+    ports:
+      - "8080:8080"
+    environment:
+      # Switch backend by overriding here: local | database | s3
+      Storage__Backend: ${BACKEND:-local}
+      Storage__Local__Path: /data/storage
+      Storage__S3__Endpoint: http://minio:9000
+      Storage__S3__Region: us-east-1
+      Storage__S3__Bucket: blobs
+      Storage__S3__AccessKey: minioadmin
+      Storage__S3__SecretKey: minioadmin
+      Storage__S3__UsePathStyle: "true"
+      ConnectionStrings__Default: Data Source=/data/blobservice.db
+      Auth__Token: ${AUTH_TOKEN:-dev-secret-change-me}
+    volumes:
+      - api-data:/data
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+
+  minio:
+    image: minio/minio:latest
+    container_name: blobservice-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-shot job: wait for MinIO and create the bucket. Keeps the API
+  # startup clean of provisioning concerns.
+  minio-init:
+    image: minio/mc:latest
+    container_name: blobservice-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb --ignore-existing local/blobs &&
+        echo 'bucket ready'
+      "
+
+volumes:
+  api-data:
+  minio-data:
